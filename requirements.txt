@@ -1,0 +1,2 @@
+# Optional: only stdlib is required for pancancer.examples.pancan12_data_inventory
+# requests>=2.28.0

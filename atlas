@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Atlas CLI — local service + wrappers around python -m pancancer
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+
+STATE_DIR="$ROOT/.atlas"
+LOG_DIR="$STATE_DIR/logs"
+PID_FILE="$STATE_DIR/atlas.pid"
+LOG_FILE="$LOG_DIR/atlas.log"
+PORT="${ATLAS_PORT:-8765}"
+HOST="${ATLAS_HOST:-127.0.0.1}"
+
+usage() {
+  cat <<'EOF'
+Atlas — Pan-Cancer / GDC tooling wrapper
+
+Commands:
+  install       Create state dirs, chmod +x atlas, verify Python + quick checks
+  start         Background: python -m pancancer serve (PID in .atlas/atlas.pid)
+  stop          Kill background server from PID file
+  logs          tail -f .atlas/logs/atlas.log
+  checks        Full checks (imports + GDC); use --quick for offline
+  pancancer …   Pass through:  ./atlas pancancer inventory --format tsv
+
+Environment:
+  ATLAS_PORT    Listen port (default 8765)
+  ATLAS_HOST    Bind address (default 127.0.0.1)
+EOF
+}
+
+ensure_dirs() {
+  mkdir -p "$LOG_DIR"
+}
+
+cmd_install() {
+  chmod +x "$ROOT/atlas" 2>/dev/null || true
+  ensure_dirs
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: python3 not found" >&2
+    exit 1
+  fi
+  python3 --version
+  exec python3 -m pancancer checks --quick
+}
+
+cmd_start() {
+  ensure_dirs
+  if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
+    echo "Atlas already running (PID $(cat "$PID_FILE")). Stop first or use ./atlas stop." >&2
+    exit 1
+  fi
+  nohup python3 -m pancancer serve --host "$HOST" --port "$PORT" >>"$LOG_FILE" 2>&1 &
+  echo $! >"$PID_FILE"
+  echo "Started Atlas PID $(cat "$PID_FILE") — http://${HOST}:${PORT}/ — logs: $LOG_FILE"
+}
+
+cmd_stop() {
+  if [[ ! -f "$PID_FILE" ]]; then
+    echo "No PID file; not running." >&2
+    exit 0
+  fi
+  pid="$(cat "$PID_FILE")"
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" && echo "Stopped PID $pid"
+  else
+    echo "Stale PID file (process $pid not running)" >&2
+  fi
+  rm -f "$PID_FILE"
+}
+
+cmd_logs() {
+  ensure_dirs
+  touch "$LOG_FILE"
+  exec tail -n 100 -f "$LOG_FILE"
+}
+
+cmd_checks() {
+  exec python3 -m pancancer checks "$@"
+}
+
+cmd_pancancer() {
+  exec python3 -m pancancer "$@"
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+  case "$cmd" in
+    install) cmd_install "$@" ;;
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
+    logs) cmd_logs "$@" ;;
+    checks) cmd_checks "$@" ;;
+    pancancer) cmd_pancancer "$@" ;;
+    -h|--help|help) usage ;;
+    *)
+      echo "Unknown command: $cmd" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
